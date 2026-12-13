@@ -210,7 +210,7 @@ To check whether the filter is attached, run
 sudo ip netns exec <netns> tc filter show dev gre1 egress
 filter protocol all pref 49152 bpf chain 0 handle 0x1 announcement_filter.o:[tc] direct-action not_in_hw id 13746 ... jited
 ```
-`<netns>` is the watcher router's network namespace, e.g. `clab-watcher1-gre1025-ospf-router`; `sudo ip netns list` shows it.
+`<netns>` is the watcher's network namespace, e.g. `watcher1-gre1025-ospf-netns`; `sudo ip netns list` shows it. FRR (`router`) starts only after the filter is on the link and the watcher listens, so nothing leaves unfiltered.
 
 Drop counters, one per reason, are in an array map of the attached program. Use the `id` from the output above:
 ```

@@ -18,8 +18,7 @@ topology:
     ospf-watcher:
       kind: linux
       image: {{image_watcher}}
-      network-mode: container:router
-      startup-delay: 10
+      network-mode: container:netns
       env:
         ASN: {{asn}}
         WATCHER_NAME: {{watcher_name}}
@@ -53,23 +52,32 @@ topology:
         LOGROTATE_CRON: 0 0 * * *
       binds:
       - ../logs/{{watcher_folder_name}}.ospf.log:/logs/watcher.log
+    netns:
+      kind: linux
+      image: {{image_router}}
+      # holds the namespace the link, the filter, the watcher and FRR share; FRR starts once the watcher listens
+      entrypoint: sleep
+      cmd: infinity
     router:
       kind: linux
       image: {{image_router}}
+      network-mode: container:netns
       binds:
       - router/daemons:/etc/frr/daemons
       - router/frr.conf:/etc/frr/frr.conf
       - router/vtysh.conf:/etc/frr/vtysh.conf
-      exec:
-      # containerlab brings the macvlan up; it stays down until the filter is attached, so no filter means no adjacency
-      - ip link set dev eth1 down
+      stages:
+        create:
+          wait-for:
+          - node: ospf-watcher
+            stage: create
     receive_only_filter:
       kind: linux
       image: {{image_filter}}
       startup-delay: 2
-      # attaches to eth1 egress from inside the FRR namespace and then brings eth1 up
-      network-mode: container:router
-      # one-shot node: it attaches the filter and exits, so it must not be restarted
+      # in the watcher namespace: eth1 is there, and the host network stays out of reach
+      network-mode: container:netns
+      # one-shot node: it attaches the filter, brings eth1 up and exits, so it must not be restarted
       restart-policy: no
       env:
         FILTER_INTERFACE: eth1
@@ -79,13 +87,16 @@ topology:
       stages:
         create:
           wait-for:
-          - node: router
-            stage: configure
-  links:
-  # private: two watchers on one parent interface never see each other
-  - type: macvlan
-    endpoint:
-      node: router
-      interface: eth1
-    host-interface: {{macvlan_parent_interface}}
-    mode: private
+          - node: h1
+            stage: create
+    h1:
+      kind: host
+      exec:
+      # created down in the watcher namespace; only the filter brings it up, and FRR starts after it.
+      # private: two watchers on one parent interface never see each other
+      - ip link add link {{macvlan_parent_interface}} name eth1 netns {{watcher_folder_name}}-netns type macvlan mode private
+      stages:
+        create:
+          wait-for:
+          - node: netns
+            stage: create
