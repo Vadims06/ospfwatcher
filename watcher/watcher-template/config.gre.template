@@ -21,8 +21,7 @@ topology:
     ospf-watcher:
       kind: linux
       image: {{image_watcher}}
-      network-mode: container:router
-      startup-delay: 10
+      network-mode: container:netns
       env:
         ASN: {{asn}}
         WATCHER_NAME: {{watcher_name}}
@@ -62,44 +61,56 @@ topology:
         LOGROTATE_CRON: 0 0 * * *
       binds:
       - ../logs/{{watcher_folder_name}}.ospf.log:/logs/watcher.log
+    netns:
+      kind: linux
+      image: {{image_router}}
+      # holds the namespace the link, the filter, the watcher and FRR share; FRR starts once the watcher listens
+      entrypoint: sleep
+      cmd: infinity
     router:
       kind: linux
       image: {{image_router}}
+      network-mode: container:netns
       binds:
       - router/daemons:/etc/frr/daemons
       - router/frr.conf:/etc/frr/frr.conf
       - router/vtysh.conf:/etc/frr/vtysh.conf
+      stages:
+        create:
+          wait-for:
+          - node: ospf-watcher
+            stage: create
     h1:
       kind: host
       startup-delay: 1
       exec:
         # assign addresses on p2p link b/w namespace and host
-      - ip netns exec {{watcher_folder_name}}-router ip address add {{p2p_watcher_ip_w_mask}} dev veth1
-      - ip netns exec {{watcher_folder_name}}-router ip route add {{gre_tunnel_network_device_ip}} via {{p2p_host_ip}}
+      - ip netns exec {{watcher_folder_name}}-netns ip address add {{p2p_watcher_ip_w_mask}} dev veth1
+      - ip netns exec {{watcher_folder_name}}-netns ip route add {{gre_tunnel_network_device_ip}} via {{p2p_host_ip}}
       - ip address add {{p2p_host_ip_w_mask}} dev {{host_veth}}
-      - ip netns exec {{watcher_folder_name}}-router ip tunnel add gre1 mode gre local {{p2p_watcher_ip}} remote {{gre_tunnel_network_device_ip}} ttl 100
-      - ip netns exec {{watcher_folder_name}}-router ip address add {{gre_tunnel_ip_w_mask_watcher}} dev gre1
+      - ip netns exec {{watcher_folder_name}}-netns ip tunnel add gre1 mode gre local {{p2p_watcher_ip}} remote {{gre_tunnel_network_device_ip}} ttl 100
+      - ip netns exec {{watcher_folder_name}}-netns ip address add {{gre_tunnel_ip_w_mask_watcher}} dev gre1
       - bash -c 'RULE="-t nat -p gre -m comment --comment topolograph-ospfwatcher-{{watcher_folder_name}} -s {{p2p_watcher_ip}} -d {{gre_tunnel_network_device_ip}} -j SNAT --to-source {{host_interface_device_ip}}"; sudo iptables -C POSTROUTING $$RULE &> /dev/null && echo "Rule exists in iptables." || sudo iptables -A POSTROUTING $$RULE'
       - bash -c 'RULE="-t nat -p gre -m comment --comment topolograph-ospfwatcher-{{watcher_folder_name}} -s {{gre_tunnel_network_device_ip}} -d {{host_interface_device_ip}} -j DNAT --to-destination {{p2p_watcher_ip}}"; sudo iptables -C PREROUTING $$RULE &> /dev/null && echo "Rule exists in iptables." || sudo iptables -A PREROUTING $$RULE'
       - bash -c 'RULE="-t filter -p gre -m comment --comment topolograph-ospfwatcher-{{watcher_folder_name}} -s {{p2p_watcher_ip}} -d {{gre_tunnel_network_device_ip}} -i {{host_veth}} -j ACCEPT"; sudo iptables -C FORWARD $$RULE &> /dev/null && echo "Rule exists in iptables." || sudo iptables -A FORWARD $$RULE'
       - bash -c 'RULE="-t filter -p gre -m comment --comment topolograph-ospfwatcher-{{watcher_folder_name}} -s {{gre_tunnel_network_device_ip}} -j ACCEPT"; sudo iptables -C FORWARD $$RULE &> /dev/null && echo "Rule exists in iptables." || sudo iptables -A FORWARD $$RULE'
-      - sudo ip netns exec {{watcher_folder_name}}-router ip link set mtu 1476 dev gre1
-      - sudo ip netns exec {{watcher_folder_name}}-router ip link set mtu 1500 dev veth1
+      - sudo ip netns exec {{watcher_folder_name}}-netns ip link set mtu 1476 dev gre1
+      - sudo ip netns exec {{watcher_folder_name}}-netns ip link set mtu 1500 dev veth1
       - sudo ip link set mtu 1500 dev {{host_veth}}
       - sudo conntrack -D --dst {{gre_tunnel_network_device_ip}} -p 47
       - sudo conntrack -D --src {{gre_tunnel_network_device_ip}} -p 47
       stages:
         create:
           wait-for:
-          - node: router
+          - node: netns
             stage: create
 {{#filter}}
     receive_only_filter:
       kind: linux
       image: {{image_filter}}
       startup-delay: 2
-      # attaches to gre1 egress from inside the FRR namespace and then brings gre1 up
-      network-mode: container:router
+      # attaches to gre1 egress from inside the watcher namespace and then brings gre1 up
+      network-mode: container:netns
       # one-shot node: it attaches the filter and exits, so it must not be restarted
       restart-policy: no
       env:
@@ -116,7 +127,7 @@ topology:
     h2:
       kind: host
       exec:
-      - sudo ip netns exec {{watcher_folder_name}}-router ip link set up dev gre1
+      - sudo ip netns exec {{watcher_folder_name}}-netns ip link set up dev gre1
       stages:
         create:
           wait-for:
@@ -125,5 +136,5 @@ topology:
 {{/filter}}
   links:
   - endpoints:
-    - router:veth1
+    - netns:veth1
     - host:{{host_veth}}
