@@ -4,6 +4,8 @@ OSPF Watcher logs OSPF topology changes for network engineers: adjacencies, link
 ## Quick start: a watcher on topolograph.com
 Watchers with live events and event history run on [topolograph.com](https://topolograph.com) by default.
 
+Before you install: the watcher comes under the [Topolograph Suite licence](https://topolograph.com/legal).
+
 1. Sign in, open **Monitoring** and press **+ Add watcher**.
 2. Choose **OSPF Watcher**, the connection mode, and fill in the parameters.
 3. Run the command the page shows on a Linux x86_64 host. It downloads the watcher, checks its SHA-256 and starts it with a one-time code. The code works once, within 10 minutes.
@@ -32,7 +34,7 @@ A cost change: the link shows the new cost, and the Moment strip above and the E
 
 No events on the dashboard? Start with [Troubleshooting](#troubleshooting).
 
-The self-hosted Topolograph from [topolograph-docker](https://github.com/Vadims06/topolograph-docker) takes no OSPF watcher data. To see events in Topolograph, start the watcher on topolograph.com.
+A self-hosted Topolograph 3 from [topolograph-docker](https://github.com/Vadims06/topolograph-docker) takes OSPF watchers too, after its administrator has entered an activation code. Its **+ Add watcher** page shows the [Docker install](#install-with-docker).
 
 ## Logged topology changes:
 * OSPF neighbor adjacency Up/Down
@@ -61,7 +63,7 @@ OSPF Watcher joins the network in one of three ways:
 
 In Pure L2 mode, and in GRE mode unless you turn it off, an eBPF filter on the watcher's interface lets out only the watcher's own minimal Router LSA, so the watcher never announces networks into your OSPF domain. In these two modes each watcher has its own network namespace, so several watchers on one host do not see each other's routes. In BGP-LS mode the watcher is itself the BGP-LS speaker and needs no namespace or FRR.
 
-The watcher keeps the link-state database and derives each change from the database before and after an LSA arrives. Changes go to Topolograph only; the watcher does not write them to a local file.
+The watcher keeps the link-state database and derives each change from the database before and after an LSA arrives. Changes go to Topolograph; a watcher [installed with Docker](#install-with-docker) also writes them to a local log for other exports.
 
 ### Announcement filter in action
 If the watcher's OSPF ever announces more than its own minimal Router LSA, the filter drops that LS Update before it leaves the watcher. Only LS Update packets are inspected; Hello, DB Description, LS Request and LS Ack pass unchanged. The diagram shows what the watcher's ospfd sends (left) and what leaves the tunnel toward the router (right); the numbers mark where each piece of evidence below was taken.
@@ -155,6 +157,24 @@ router bgp <router-as>
   address-family link-state link-state
 ```
 
+## Install with Docker
+The Docker install runs the watcher in containers and keeps a local event log, so Logstash or Fluent Bit can also pass the events to [ELK, Zabbix, Loki or a webhook](docs/exporters.md). The watcher itself sends everything to Topolograph.
+
+The host needs Docker with Docker Compose v2, [containerlab](https://containerlab.dev/install/), git, curl, systemd and sudo; GRE mode also needs iptables and conntrack.
+
+1. On **Monitoring** press **+ Add watcher**, choose the watcher, the mode and the Docker install, and fill in the parameters.
+2. Run the command the page shows. It downloads `install.sh` of a release, checks its SHA-256, clones this repository into `/opt/topolograph/ospfwatcher` and starts `configure.sh`. On a self-hosted Topolograph the command also carries `INSTALLATION_PUBLIC_KEY`: the watcher accepts only the server that owns this key.
+3. Configure the router from the example on the same page.
+
+The systemd service `topolograph-ospfwatcher` starts the watchers after a reboot. All watchers of one checkout share its version. Running the command again updates them; only a watcher whose files changed restarts.
+
+| What | Where |
+|---|---|
+| Watcher folders | `/opt/topolograph/ospfwatcher/watcher/watcher<N>-...` |
+| Event log | `/opt/topolograph/ospfwatcher/watcher/logs/` |
+| Token and activation code | `/opt/topolograph/ospfwatcher/watcher/state/`, readable by root only; keep it |
+| Watcher output | `sudo docker logs <watcher folder>-ospf-watcher` |
+
 ## Watcher host
 * Linux x86_64 host with sudo
 * iproute2 (`ip`, and `tc` when the announcement filter is on)
@@ -162,7 +182,43 @@ router bgp <router-as>
 * Pure L2 mode: the `macvlan` kernel module, Linux kernel 5.4 or newer; the parent interface, for example `ens192.100`, is in the router's L2 segment
 * Access to topolograph.com over HTTPS
 
-The watcher needs no Docker and no FRR install: the bundle carries the FRR daemons it runs. When it stops, it removes its namespace, tunnel or macvlan interface.
+Started with one command, the watcher needs no Docker and no FRR install: the bundle carries the FRR daemons it runs. When it stops, it removes its namespace, tunnel or macvlan interface.
+
+### Why the watcher needs root
+The install command starts with `sudo`, because the watcher sets up its own network on the host:
+
+| Mode | What needs root |
+|---|---|
+| GRE, Pure L2 (macvlan) | a network namespace with the GRE tunnel or macvlan, the announcement filter, the FRR daemons, reading OSPF packets |
+| BGP-LS | the state directory, and TCP 179 when the router opens the session |
+
+The watcher and its FRR run as root until they stop. The Docker install also needs root for containerlab, the systemd service and, in GRE mode, the iptables rules.
+
+At a stop the watcher removes the namespace, the tunnel or macvlan and the iptables rules it added. Its token stays on the host for the next start, readable by root only.
+
+## Check the signature
+The Docker image and the archive of every watcher from version 4.2.0 on are signed. The check needs [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 and the public key of Topolograph:
+
+```bash
+curl -fsSO https://topolograph.com/static/topolograph-images.pub
+openssl pkey -pubin -in topolograph-images.pub -outform DER | sha256sum
+# 2e3299887681aeab8767ba6b230f4f9dadd3ee3ac45a5b44abde5304ff7f47ff
+```
+
+Docker image. The digest is in the description of the release:
+
+```bash
+cosign verify --key topolograph-images.pub -a name=ospf-watcher -a version=4.2.0 vadims06/ospf-watcher@sha256:<digest>
+```
+
+Archive. Download it with `SHA256SUMS` and `SHA256SUMS.sigstore.json` from the same [release](https://github.com/Vadims06/ospfwatcher/releases):
+
+```bash
+cosign verify-blob --key topolograph-images.pub --bundle SHA256SUMS.sigstore.json SHA256SUMS &&
+  grep '  topolograph-ospfwatcher-4.2.0.tar.gz$' SHA256SUMS | sha256sum --check
+```
+
+Exit code 0 means the signature is valid. Keep the name and the version in the commands: a signature of another version is valid too.
 
 ## Run, restart, stop
 * The first start uses the command from the **+ Add watcher** page with its one-time code.
@@ -178,7 +234,7 @@ The watcher prints what it waits for. Typical lines:
 * The watcher exits saying the token ended or was refused. Start it again from the **+ Add watcher** page with a new one-time code.
 
 ## Other integrations
-These integrations have been used with OSPF Watcher 3.x and its docker compose setup, described in the [3.3.0 README](https://github.com/Vadims06/ospfwatcher/blob/v3.3.0/README.md). Watcher 4.0.0 sends events to Topolograph only.
+These integrations have been used with OSPF Watcher 3.x and its docker compose setup, described in the [3.3.0 README](https://github.com/Vadims06/ospfwatcher/blob/v3.3.0/README.md). A watcher 4.x started with one command sends events to Topolograph only; the [Docker install](#install-with-docker) also keeps the local log these integrations read, see [Other exports](docs/exporters.md).
 
 * **Kibana**: browse and filter OSPF topology change logs, build dashboards.
 
@@ -207,4 +263,4 @@ These integrations have been used with OSPF Watcher 3.x and its docker compose s
 * admin at topolograph.com
 
 ### License
-The source in this repository is under the GPL-3.0 license. The watcher bundle ships its own licence, `topolograph-watcher/licenses/EULA.md`, and the licences of the FRR and other components it carries.  
+The source in this repository is under the GPL-3.0 license. The watcher, as a Docker image and as an archive, comes under the [Topolograph Suite licence](https://topolograph.com/legal). The archive carries the text in `topolograph-watcher/licenses/EULA.md`, next to the licences of FRR and its other components. The announcement filter in it is under GPL 3, and its source is in the same folder.  

@@ -193,6 +193,7 @@ function parse_events(tag, timestamp, record)
             ["event_detected_by"]= string.sub(record["event_detected_by"] or "", 1, 64),
             ["area_num"]         = string.sub(record["area_num"] or "", 1, 32),
             ["asn"]              = string.sub(record["asn"] or "", 1, 32),
+            ["graph_time"]       = string.sub(record["graph_time"] or "", 1, 64),
             ["sesid"]            = string.sub(record["sesid"] or "", 1, 64),
             ["srcid"]            = string.sub(record["srcid"] or "", 1, 64)
         }
@@ -228,8 +229,13 @@ function parse_events(tag, timestamp, record)
                 ["remote_ip_address"]= string.sub(record["remote_ip_address"] or "", 1, 64)
             }
         end
-        -- Emit single event object so /websocket expects event_name at top level (no "events" wrapper)
+        -- Emit single event object so the receiver finds event_name at top level (no "events" wrapper)
         ev["user"] = string.sub(record["watcher_name"] or "ospf-watcher", 1, 1024)
+        -- Loki files the event under this time; the container runs in UTC, as watcher_time is
+        local year, month, day, hour, min, sec = string.match(record["watcher_time"] or "", "^(%d+)-(%d+)-(%d+)T(%d+):(%d+):([%d.]+)Z$")
+        if year then
+            timestamp = os.time({ year = year, month = month, day = day, hour = hour, min = min, sec = 0 }) + tonumber(sec)
+        end
         return 1, timestamp, ev
     end
 
