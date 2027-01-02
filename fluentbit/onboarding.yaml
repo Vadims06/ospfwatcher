@@ -1,0 +1,32 @@
+# Read only by the Fluent Bit of an older install, until configure.sh has replaced every watcher and removed it.
+
+service:
+  flush: 1
+  log_level: info
+  daemon: off
+  parsers_file: parsers.conf
+  http_server: on
+  http_listen: 127.0.0.1
+  http_port: 2020
+  # On the state volume, so events not yet delivered outlive the container
+  storage.path: /fluent-bit/state/buffer
+
+includes:
+  - watchers/*.yaml
+
+pipeline:
+  filters:
+    - name: grep
+      match: onboarding.*
+      regex: log changed
+
+    - name: lua
+      match: onboarding.*
+      script: /fluent-bit/etc/parse_events.lua
+      call: parse_events
+
+    - name: modify
+      match: onboarding.*
+      add:
+        - protocol ospf
+        - metadata.exporter fluentbit
